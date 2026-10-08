@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { useRouter, useParams, useSearchParams } from "next/navigation";
 import Nav from "../../components/Nav";
 import { getSettings, calcPlayerPoints } from "../../lib/scoring";
+import { isPlayoffsLive } from "../../lib/leagueStatus";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -414,7 +415,7 @@ export default function RosterPage() {
   // the effective tab to "playoff" regardless of activeTab's stored value
   // (left as-is; it just becomes unreachable/irrelevant once active) so the
   // page can't get stuck rendering season content with no way back.
-  const isPlayoffsActive = league?.league_status === "ACTIVE";
+  const isPlayoffsActive = isPlayoffsLive(league?.league_status);
   const effectiveTab = isPlayoffsActive ? "playoff" : activeTab;
   const isSeasonTab = effectiveTab === "season";
   const weekOrNull = isSeasonTab ? null : selectedWeek;
