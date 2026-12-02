@@ -132,7 +132,7 @@ function StandingsTable({
     <div className="bg-gray-900 rounded-2xl overflow-hidden border border-gray-700 shadow-xl">
       {!anyScoresExist && (
         <div className="px-4 py-3 bg-gray-800/60 border-b border-gray-700 text-center">
-          <p className="text-gray-400 text-xs">Scores update after each playoff week. Check back after Wild Card weekend (Jan 11).</p>
+          <p className="text-gray-400 text-xs">Scores update after each playoff week. Check back after Wild Card weekend (Jan 16).</p>
         </div>
       )}
 
