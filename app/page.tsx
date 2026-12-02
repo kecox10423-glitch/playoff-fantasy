@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-const LAUNCH_DATE = new Date("2027-01-05T06:00:00-05:00");
+const LAUNCH_DATE = new Date("2027-01-11T06:00:00-05:00");
 
 function PFFLLogo({ size = 80 }: { size?: number }) {
   return (
@@ -73,7 +73,7 @@ function EmailSignup() {
     return (
       <div className="bg-green-900 border border-green-700 rounded-xl px-6 py-4 text-center max-w-md mx-auto">
         <p className="text-green-400 font-bold text-lg">✓ You're on the list!</p>
-        <p className="text-gray-400 text-sm mt-1">We'll email you the moment leagues open on January 5.</p>
+        <p className="text-gray-400 text-sm mt-1">We'll email you the moment leagues open on January 11.</p>
       </div>
     );
   }
@@ -262,7 +262,7 @@ export default function Home() {
               { icon: "🏆", title: "Best Ball Format", desc: "Your entire roster scores every week. No lineup decisions. Pure draft skill." },
               { icon: "📊", title: "Live Standings", desc: "Cumulative scores update after every playoff week automatically." },
               { icon: "👥", title: "Private Leagues", desc: "Play with your crew. 6-12 teams. Free forever." },
-              { icon: "⚡", title: "5-Day Draft Window", desc: "Leagues open Jan 5. Drafts must complete before Wild Card weekend. Five days of madness." },
+              { icon: "⚡", title: "5-Day Draft Window", desc: "Leagues open Jan 11. Drafts must complete before Wild Card weekend. Five days of madness." },
             ].map(item => (
               <div key={item.title} className="flex gap-4">
                 <div className="text-3xl flex-shrink-0">{item.icon}</div>
