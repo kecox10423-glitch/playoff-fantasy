@@ -3,6 +3,7 @@ import { useEffect, useState, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { useRouter, useParams } from "next/navigation";
 import Nav from "../../components/Nav";
+import { isPlayoffsLive } from "../../lib/leagueStatus";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -394,7 +395,7 @@ export default function LeaguePage() {
   const isDraftStarted = league.draft_status === "IN_PROGRESS" || league.draft_status === "COMPLETED";
   const spotsLeft = league.num_teams - members.length;
   const draftComplete = league.draft_status === "COMPLETED";
-  const isPlayoffsActive = league.league_status === "ACTIVE";
+  const isPlayoffsActive = isPlayoffsLive(league.league_status);
   const conferenceEnabled = league.conference_enabled;
   const confAName = league.conference_a_name || "AFC";
   const confBName = league.conference_b_name || "NFC";

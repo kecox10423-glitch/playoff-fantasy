@@ -118,10 +118,40 @@ async function runLiveSync() {
   const round = getCurrentRound(allPlayoffGames || []);
 
   if (!round) {
+    // getCurrentRound() returns null in two very different situations: the
+    // bracket hasn't been generated yet (no playoff_games exist), or every
+    // round including SB is fully decided. Don't infer "season complete"
+    // from null alone - check the SB round explicitly.
+    const sbGames = (allPlayoffGames || []).filter(g => g.round === "SB");
+    const seasonComplete = sbGames.length > 0 && sbGames.every(g => g.winner_team_id);
+
+    let leaguesCompleted = 0;
+    if (seasonComplete) {
+      // Only ACTIVE leagues flip to COMPLETED - a league that never made it
+      // past DRAFT_PENDING shouldn't jump straight to "done", and a league
+      // already COMPLETED is left alone so this is safe to run every poll.
+      const { data: activeLeagues } = await supabaseAdmin
+        .from("leagues")
+        .select("id")
+        .eq("league_status", "ACTIVE");
+
+      if (activeLeagues?.length) {
+        const { error: completeErr } = await supabaseAdmin
+          .from("leagues")
+          .update({ league_status: "COMPLETED" })
+          .in("id", activeLeagues.map(l => l.id));
+        if (!completeErr) leaguesCompleted = activeLeagues.length;
+      }
+    }
+
     return NextResponse.json({
       success: true,
       round: null,
-      message: "No round currently in progress — playoffs complete, or the bracket hasn't been generated yet.",
+      seasonComplete,
+      leaguesCompleted,
+      message: seasonComplete
+        ? "Playoffs complete - SB decided."
+        : "No round currently in progress — playoffs complete, or the bracket hasn't been generated yet.",
     }, { status: 200 });
   }
 
@@ -281,6 +311,23 @@ async function runLiveSync() {
     .from("leagues")
     .select("*")
     .eq("draft_status", "COMPLETED");
+
+  // A live round is in progress (we're past the `!round` branch above), so
+  // any drafted league still sitting at DRAFT_PENDING has its playoffs
+  // starting right now - flip it to ACTIVE. Batched, and harmless to repeat
+  // every poll since only leagues still at DRAFT_PENDING ever match.
+  const justActivatedIds = (leagues || [])
+    .filter(l => l.league_status === "DRAFT_PENDING")
+    .map(l => l.id);
+  if (justActivatedIds.length) {
+    await supabaseAdmin
+      .from("leagues")
+      .update({ league_status: "ACTIVE" })
+      .in("id", justActivatedIds);
+    for (const l of leagues || []) {
+      if (justActivatedIds.includes(l.id)) l.league_status = "ACTIVE";
+    }
+  }
 
   for (const league of leagues || []) {
     const scoringSettings = getSettings(league);

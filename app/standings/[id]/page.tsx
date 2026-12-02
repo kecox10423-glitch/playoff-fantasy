@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { useRouter, useParams } from "next/navigation";
 import Nav from "../../components/Nav";
+import { getSettings, calcPlayerPoints } from "../../lib/scoring";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -80,10 +81,11 @@ function Tooltip({ text }: { text: string }) {
 }
 
 function StandingsTable({
-  rows, user, members, scores, picks, players, leagueId, router, anyScoresExist,
+  rows, user, members, scores, picks, players, leagueId, router, anyScoresExist, isSeasonComplete,
 }: {
   rows: any[]; user: any; members: any[]; scores: any[];
   picks: any[]; players: any[]; leagueId: string; router: any; anyScoresExist: boolean;
+  isSeasonComplete: boolean;
 }) {
   function getMember(userId: string) {
     return members.find(m => m.user_id === userId);
@@ -144,7 +146,7 @@ function StandingsTable({
           <span>#</span>
           <span>Team</span>
           <span className="text-right text-gray-300">Total</span>
-          <span className="text-right">PBL</span>
+          <span className="text-right">{isSeasonComplete ? "Margin" : "PBL"}</span>
           <span className="hidden min-[380px]:block text-right">Rem</span>
         </div>
         {rows.map((row, i) => {
@@ -194,11 +196,16 @@ function StandingsTable({
               <th className="text-right px-4 py-3 w-14">CC</th>
               <th className="text-right px-4 py-3 w-14">SB</th>
               <th className="text-right px-4 py-3 w-16">
-                PBL<Tooltip text="Points Behind Leader. How far behind 1st place you are." />
+                {isSeasonComplete ? "Margin" : "PBL"}
+                <Tooltip text={isSeasonComplete
+                  ? "How far behind the final leader this team finished."
+                  : "Points Behind Leader. How far behind 1st place you are."} />
               </th>
-              <th className="text-right px-4 py-3 w-16">
-                PROJ<Tooltip text="Projected final score based on your average points per week so far." />
-              </th>
+              {!isSeasonComplete && (
+                <th className="text-right px-4 py-3 w-16">
+                  PROJ<Tooltip text="Projected final score based on your average points per week so far." />
+                </th>
+              )}
               <th className="text-right px-4 py-3 w-12">
                 REM<Tooltip text="Players remaining — how many of your drafted players are still active." />
               </th>
@@ -258,12 +265,14 @@ function StandingsTable({
                       : <span className="text-red-400">{pbl.toFixed(1)}</span>
                     }
                   </td>
-                  <td className="px-4 py-4 text-right text-sm w-16 tabular-nums">
-                    {proj != null
-                      ? <span className="text-blue-400">{proj.toFixed(1)}</span>
-                      : <span className="text-gray-600">—</span>
-                    }
-                  </td>
+                  {!isSeasonComplete && (
+                    <td className="px-4 py-4 text-right text-sm w-16 tabular-nums">
+                      {proj != null
+                        ? <span className="text-blue-400">{proj.toFixed(1)}</span>
+                        : <span className="text-gray-600">—</span>
+                      }
+                    </td>
+                  )}
                   <td className="px-4 py-4 text-right text-sm w-12 tabular-nums">
                     <span className="text-green-400 font-bold">{rem}</span>
                   </td>
@@ -287,6 +296,9 @@ export default function StandingsPage() {
   const [scores, setScores] = useState<any[]>([]);
   const [picks, setPicks] = useState<any[]>([]);
   const [players, setPlayers] = useState<any[]>([]);
+  const [playoffGames, setPlayoffGames] = useState<any[]>([]);
+  const [nflTeams, setNflTeams] = useState<any[]>([]);
+  const [allStats, setAllStats] = useState<any[]>([]);
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
@@ -306,6 +318,9 @@ export default function StandingsPage() {
         { data: scoresData },
         { data: picksData },
         { data: playersData },
+        { data: playoffGamesData },
+        { data: nflTeamsData },
+        { data: statsData },
       ] = await Promise.all([
         supabase.from("leagues").select("*").eq("id", leagueId).single(),
         supabase.from("league_members").select("*").eq("league_id", leagueId),
@@ -313,6 +328,9 @@ export default function StandingsPage() {
         supabase.from("scores").select("*").eq("league_id", leagueId),
         supabase.from("draft_picks").select("*").eq("league_id", leagueId),
         supabase.from("players").select("*, nfl_teams(name, abbreviation, seed, is_eliminated)").eq("season", 2026),
+        supabase.from("playoff_games").select("*").eq("season", 2026),
+        supabase.from("nfl_teams").select("*").eq("season", 2026),
+        supabase.from("player_stats").select("*").eq("season", 2026).gte("week", 1).lte("week", 4),
       ]);
 
       setLeague(leagueData);
@@ -320,15 +338,54 @@ export default function StandingsPage() {
       setPlayers(playersData || []);
       setPicks(picksData || []);
       setScores(scoresData || []);
+      setPlayoffGames(playoffGamesData || []);
+      setNflTeams(nflTeamsData || []);
+      setAllStats(statsData || []);
 
       const allMembers = membersData || [];
       const standingsMap: { [userId: string]: any } = {};
       (standingsData || []).forEach((s: any) => { standingsMap[s.user_id] = s; });
 
-      const allRows = allMembers.map(m => ({
-        user_id: m.user_id,
-        total_points: standingsMap[m.user_id]?.total_points || 0,
-      })).sort((a, b) => b.total_points - a.total_points);
+      // Rank by total_points, then (only when totals tie) most players
+      // remaining, then best single week, then a deterministic coin flip -
+      // applied across the whole table, not just the top spot. Totals are
+      // compared at 2-decimal precision (cents, effectively) so float noise
+      // can't manufacture or hide a tie that isn't really there.
+      function playersRemainingFor(userId: string) {
+        return (picksData || [])
+          .filter((p: any) => p.user_id === userId)
+          .map((p: any) => (playersData || []).find((pl: any) => pl.id === p.player_id))
+          .filter((p: any) => p && p.is_active !== false).length;
+      }
+      function bestWeekFor(userId: string) {
+        const weeks = (scoresData || []).filter((s: any) => s.user_id === userId && s.week >= 1 && s.week <= 4);
+        return weeks.length ? Math.max(...weeks.map((s: any) => parseFloat(s.total_points) || 0)) : 0;
+      }
+      function coinFlipValue(userId: string) {
+        const str = `${leagueId}:${userId}`;
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) | 0;
+        return hash;
+      }
+      const cents = (n: number) => Math.round(n * 100);
+
+      const allRows = allMembers
+        .map(m => ({
+          user_id: m.user_id,
+          total_points: standingsMap[m.user_id]?.total_points || 0,
+        }))
+        .sort((a, b) => {
+          const totalDiff = cents(parseFloat(b.total_points) || 0) - cents(parseFloat(a.total_points) || 0);
+          if (totalDiff !== 0) return totalDiff;
+
+          const remDiff = playersRemainingFor(b.user_id) - playersRemainingFor(a.user_id);
+          if (remDiff !== 0) return remDiff;
+
+          const bestWeekDiff = cents(bestWeekFor(b.user_id)) - cents(bestWeekFor(a.user_id));
+          if (bestWeekDiff !== 0) return bestWeekDiff;
+
+          return coinFlipValue(b.user_id) - coinFlipValue(a.user_id);
+        });
 
       setStandings(allRows);
       setLoading(false);
@@ -342,11 +399,18 @@ export default function StandingsPage() {
   const confBName = league?.conference_b_name || "NFC";
   const anyScoresExist = scores.some(s => s.week >= 1 && s.week <= 4 && parseFloat(s.total_points) > 0);
 
+  // Same signal the live poller uses to flip league_status to COMPLETED:
+  // the SB round's game(s) exist and every one has a winner. Derived from
+  // playoff_games, not league_status, so this still works correctly even
+  // for a league the poller hasn't caught up to flipping yet.
+  const sbGames = playoffGames.filter(g => g.round === "SB");
+  const isSeasonComplete = sbGames.length > 0 && sbGames.every(g => g.winner_team_id);
+
   function getMemberConference(userId: string) {
     return members.find(m => m.user_id === userId)?.conference || null;
   }
 
-  const tableProps = { user, members, scores, picks, players, leagueId, router, anyScoresExist };
+  const tableProps = { user, members, scores, picks, players, leagueId, router, anyScoresExist, isSeasonComplete };
 
   if (loading) return (
     <main className="min-h-screen bg-gray-950 text-white flex items-center justify-center">
@@ -362,20 +426,164 @@ export default function StandingsPage() {
   const confBStandings = standings.filter(s => getMemberConference(s.user_id) === "B");
   const unassigned = standings.filter(s => !getMemberConference(s.user_id));
 
+  function memberName(userId: string) {
+    return members.find(m => m.user_id === userId)?.team_name || "Unknown";
+  }
+
+  const champion = isSeasonComplete && standings.length > 0 ? standings[0] : null;
+  const championMember = champion ? members.find(m => m.user_id === champion.user_id) : null;
+
+  // Podium margin is gap-to-the-place-above (2nd vs champion, 3rd vs 2nd) -
+  // different from the table's champion-referenced Margin column.
+  const podium = isSeasonComplete
+    ? standings.slice(1, 3).map((row, i) => {
+        const above = standings[i];
+        const total = parseFloat(row.total_points) || 0;
+        const aboveTotal = parseFloat(above.total_points) || 0;
+        return { user_id: row.user_id, teamName: memberName(row.user_id), total, margin: aboveTotal - total };
+      })
+    : [];
+
+  const bestWeekHighlight = (() => {
+    if (!isSeasonComplete) return null;
+    let best: { userId: string; week: number; points: number } | null = null;
+    for (const s of scores) {
+      if (s.week < 1 || s.week > 4) continue;
+      const pts = parseFloat(s.total_points) || 0;
+      if (!best || pts > best.points) best = { userId: s.user_id, week: s.week, points: pts };
+    }
+    if (!best) return null;
+    const roundLabel = ["WC", "DIV", "CC", "SB"][best.week - 1];
+    return { teamName: memberName(best.userId), round: roundLabel, points: Math.round(best.points * 10) / 10 };
+  })();
+
+  // Top scorer: this league's rostered players only, scored with this
+  // league's own scoring_settings, each counted only through the real-life
+  // round their team was eliminated in (same cutoff the team totals use) -
+  // not the full 126-player pool, and not a league-agnostic default.
+  const topScorerHighlight = (() => {
+    if (!isSeasonComplete || !league) return null;
+    const settings = getSettings(league);
+    const roundToWeek: { [k: string]: number } = { WC: 1, DIV: 2, CC: 3, SB: 4 };
+    const teamById = new Map(nflTeams.map((t: any) => [t.id, t]));
+    const playerById = new Map(players.map((p: any) => [p.id, p]));
+    const statsByPlayerWeek = new Map(allStats.map((s: any) => [`${s.player_id}_${s.week}`, s]));
+
+    let best: { player: any; total: number; ownerUserId: string } | null = null;
+    for (const pick of picks) {
+      const player = playerById.get(pick.player_id);
+      if (!player) continue;
+      const team = teamById.get(player.nfl_team_id);
+      const cutoff = team?.eliminated_round ? roundToWeek[team.eliminated_round] : 4;
+      const isByeSeed1 = team?.seed === 1;
+
+      let total = 0;
+      for (let week = 1; week <= cutoff; week++) {
+        const stats = statsByPlayerWeek.get(`${player.id}_${week}`);
+        const isBye = isByeSeed1 && week === 1;
+        total += calcPlayerPoints(stats, player.position, settings, isBye);
+      }
+      total = Math.round(total * 10) / 10;
+      if (!best || total > best.total) best = { player, total, ownerUserId: pick.user_id };
+    }
+    if (!best) return null;
+    return { playerName: best.player.name, points: best.total, ownerName: memberName(best.ownerUserId) };
+  })();
+
+  const realChampionTeam = isSeasonComplete ? (nflTeams.find((t: any) => t.is_eliminated === false) || null) : null;
+
   return (
     <main className="min-h-screen bg-gray-950 text-white">
       <Nav leagueId={leagueId} leagueName={league?.name} isCommissioner={isCommissioner} activePage="standings" />
 
       <div className="max-w-5xl mx-auto px-4 py-8">
         <h1 className="text-3xl font-black mb-1 tracking-tight">{league?.name}</h1>
-        <p className="text-gray-400 text-sm mb-2">Standings · Updates after each playoff week</p>
+        <p className="text-gray-400 text-sm mb-2">
+          {isSeasonComplete ? "Final Standings · Season complete" : "Standings · Updates after each playoff week"}
+        </p>
         {myRank && (
           <div className="inline-flex items-center gap-2 bg-green-950/60 border border-green-800/50 rounded-full px-4 py-1.5 mb-4">
             <RankBadge rank={myRank} />
-            <p className="text-green-400 text-sm font-bold">You are in {ordinal(myRank)} place</p>
+            <p className="text-green-400 text-sm font-bold">
+              {isSeasonComplete
+                ? (myRank === 1 ? "You're the last team standing" : `You finished in ${ordinal(myRank)} place`)
+                : `You are in ${ordinal(myRank)} place`}
+            </p>
           </div>
         )}
         <p className="text-gray-600 text-xs mb-8">Tap any team to view their roster →</p>
+
+        {isSeasonComplete && champion && (
+          <div className="mb-10">
+            <div className="bg-gradient-to-b from-yellow-500/10 to-gray-900 rounded-2xl border border-yellow-600/30 p-6 text-center mb-4">
+              <p className="text-yellow-400 text-xs font-black uppercase tracking-widest mb-3">Last Team Standing</p>
+              {championMember && (
+                <div className="flex justify-center mb-3">
+                  <Avatar member={championMember} size="lg" />
+                </div>
+              )}
+              <p className="text-2xl font-black tracking-tight text-white mb-1">{memberName(champion.user_id)}</p>
+              <p className="text-4xl font-black text-green-400 tabular-nums">
+                {(parseFloat(champion.total_points) || 0).toFixed(1)}
+              </p>
+            </div>
+
+            {podium.length > 0 && (
+              <div className="flex flex-col gap-2 mb-6">
+                {podium.map((row, i) => {
+                  const podiumMember = members.find(m => m.user_id === row.user_id);
+                  return (
+                    <div key={row.user_id} className="flex items-center gap-3 bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+                      <RankBadge rank={i + 2} />
+                      {podiumMember && <Avatar member={podiumMember} size="sm" />}
+                      <div className="flex-1 min-w-0">
+                        <p className="font-bold text-white truncate">{row.teamName}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-black text-green-400 tabular-nums">{row.total.toFixed(1)}</p>
+                        <p className="text-[10px] text-gray-500 uppercase tracking-wide">-{row.margin.toFixed(1)}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2">
+              {bestWeekHighlight && (
+                <div className="flex items-center justify-between bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+                  <div>
+                    <p className="text-[10px] text-gray-500 uppercase tracking-wide font-bold">Best Week</p>
+                    <p className="text-white font-bold">{bestWeekHighlight.teamName} · {bestWeekHighlight.round}</p>
+                  </div>
+                  <p className="font-black text-green-400 tabular-nums">{bestWeekHighlight.points.toFixed(1)}</p>
+                </div>
+              )}
+              {topScorerHighlight && (
+                <div className="flex items-center justify-between bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+                  <div>
+                    <p className="text-[10px] text-gray-500 uppercase tracking-wide font-bold">Top Scorer</p>
+                    <p className="text-white font-bold">{topScorerHighlight.playerName}</p>
+                    <p className="text-xs text-gray-500">{topScorerHighlight.ownerName}</p>
+                  </div>
+                  <p className="font-black text-green-400 tabular-nums">{topScorerHighlight.points.toFixed(1)}</p>
+                </div>
+              )}
+              {realChampionTeam && (
+                <div className="flex items-center justify-between bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+                  <div>
+                    <p className="text-[10px] text-gray-500 uppercase tracking-wide font-bold flex items-center">
+                      Real Team
+                      <Tooltip text="The real NFL team whose result decided this bracket's Super Bowl round - not an actual championship." />
+                    </p>
+                    <p className="text-white font-bold">{realChampionTeam.name}</p>
+                  </div>
+                  <p className="text-gray-400 text-sm font-bold">{realChampionTeam.abbreviation}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {conferenceEnabled ? (
           <div className="flex flex-col gap-10">
